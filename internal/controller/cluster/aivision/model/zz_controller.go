@@ -18,10 +18,11 @@ import (
 	tjcontroller "github.com/crossplane/upjet/v2/pkg/controller"
 	"github.com/crossplane/upjet/v2/pkg/controller/handler"
 	"github.com/crossplane/upjet/v2/pkg/metrics"
-	v1alpha1 "github.com/oracle/provider-oci/apis/cluster/aivision/v1alpha1"
-	features "github.com/oracle/provider-oci/internal/features"
 	"github.com/pkg/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
+
+	v1alpha1 "github.com/oracle/provider-oci/apis/cluster/aivision/v1alpha1"
+	features "github.com/oracle/provider-oci/internal/features"
 )
 
 // SetupGated adds a controller that reconciles Model managed resources.
