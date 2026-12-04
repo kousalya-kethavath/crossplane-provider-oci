@@ -226,16 +226,23 @@ IDs and sanitized Audit evidence for the release validation record.
 ## Developing across both repositories
 
 This development branch uses a `go.mod` replacement to pin the Terraform fork at
-commit `70dcc079b9fd54b0472b63ee4dc8e4f4a97ac9fa`, containing per-provider token
-suppliers, renewable CLI token files and rejection of unknown token-file paths.
-The pin is immutable; moving the Terraform branch does not silently change the
-Crossplane dependency. A local Go workspace is not required to build this branch.
+commit `70dcc079b9fd54b0472b63ee4dc8e4f4a97ac9fa`. It supplies per-provider tokens
+and renewable CLI token files, and rejects unknown token-file paths before
+authentication. The fork builds with OCI Go SDK `v65.124.1`.
+
+The rebased branch retains the upstream Terraform OCI 9.10.0 schema and runtime
+manifests. The older embedded fork lacks 17 of the resources in those manifests.
+The monolith and the Data Safe, Database Multicloud, Generative AI, Network
+Connectivity, and OCI Product Catalog service runtimes cannot initialize with
+this pin. Use the family/config and Object Storage packages for the two-tenant
+bucket test. For a CLI test, install a plugin built from the pinned fork as
+described in [Terraform CLI execution](#terraform-cli-execution).
 
 Run the authentication and admission tests against the downloaded dependency:
 
 ```sh
-GOWORK=off go test -race ./internal/clients ./apis/namespaced/v1beta1 -count=1
-GOWORK=off go test ./cmd/generator ./config ./cmd/provider/config ./cmd/provider/compute ./cmd/provider/objectstorage -count=1
+GOWORK=off go test -race ./internal/clients ./apis/namespaced/v1beta1 ./internal/controller/connector -count=1
+GOWORK=off go test ./cmd/generator ./config ./cmd/provider/config ./cmd/provider/objectstorage -count=1
 ```
 
 Build matching family/config and resource service packages before deploying a test
@@ -245,7 +252,10 @@ retain the OKE runtime environment configuration when updating provider images.
 Inspect OCI Audit and run the live validation checklist above before treating
 the feature as production ready.
 
-After the Terraform change is accepted upstream, remove the fork replacement,
-update the original Terraform dependency to the upstream revision, and repeat
-validation with `GOWORK=off`. Keep local workspace files out of releases. The old
-upstream revision lacks these constructors and cannot compile this feature.
+Once an official Terraform OCI release contains the embedded token supplier and
+CLI token-file support, remove the fork replacement. Set the Go module and
+`TERRAFORM_PROVIDER_VERSION` in the Makefile to that release and use its OCI Go
+SDK version. Regenerate the provider schema, CRDs, controllers, and examples,
+then verify the embedded provider registers all generated resources and run the
+tests with `GOWORK=off`. Repeat the live OKE checks for both Terraform execution
+paths before publishing a provider release.

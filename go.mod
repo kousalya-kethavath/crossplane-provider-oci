@@ -11,7 +11,8 @@ require (
 	github.com/hashicorp/terraform-json v0.27.2
 	github.com/hashicorp/terraform-plugin-framework v1.16.1
 	github.com/hashicorp/terraform-plugin-sdk/v2 v2.38.1
-	github.com/oracle/oci-go-sdk/v65 v65.127.0
+	// Match the temporary Terraform fork's generated OCI SDK calls.
+	github.com/oracle/oci-go-sdk/v65 v65.124.1
 	github.com/oracle/terraform-provider-oci v1.0.19-0.20261020203927-2c52feb19a76
 	github.com/pkg/errors v0.9.1
 	github.com/prometheus/client_golang v1.23.2
