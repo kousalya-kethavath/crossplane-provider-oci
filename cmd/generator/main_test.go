@@ -151,6 +151,9 @@ func TestControllerTemplatePreservesPerResourceConnectorsAndMetrics(t *testing.T
 				if _, err := parser.ParseFile(token.NewFileSet(), "zz_controller.go", got, parser.AllErrors); err != nil {
 					t.Fatal(err)
 				}
+				if !strings.Contains(got, "ctrl \"sigs.k8s.io/controller-runtime\"\n\n") {
+					t.Fatal("missing separator between external and provider imports")
+				}
 				wantConnector := "tjcontroller.NewConnector("
 				if route == "sdk" {
 					wantConnector = "tjcontroller.NewTerraformPluginSDK"

@@ -400,9 +400,7 @@ func controllerTemplateWithCLIWorkspaceFinalizer(t string) string {
 	if strings.Count(t, original) != 1 {
 		panic("unexpected Upjet controller template: CLI workspace finalizer missing or duplicated")
 	}
-	t = strings.Replace(t, `{{ .Imports }}`, `{{- if not (or .UseTerraformPluginSDKClient .UseTerraformPluginFrameworkClient) }}
-    runtimeconnector "github.com/oracle/provider-oci/internal/controller/connector"
-    {{- end }}
-    {{ .Imports }}`, 1)
+	t = strings.Replace(t, `{{ .Imports }}`, `{{ if not (or .UseTerraformPluginSDKClient .UseTerraformPluginFrameworkClient) }}runtimeconnector "github.com/oracle/provider-oci/internal/controller/connector"
+	{{ end }}{{ .Imports }}`, 1)
 	return strings.Replace(t, original, "runtimeconnector.NewCLIWorkspaceFinalizer(mgr.GetClient(), o.WorkspaceStore)", 1)
 }

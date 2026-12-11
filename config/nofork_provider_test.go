@@ -47,9 +47,13 @@ func TestRuntimeTerraformResourceManifests(t *testing.T) {
 	if len(monolithResources) != len(allResources) {
 		t.Fatalf("monolith manifest has %d resources, want %d", len(monolithResources), len(allResources))
 	}
+	monolith := GetProviderForRuntime("monolith")
 	for resourceName := range allResources {
 		if !slices.Contains(monolithResources, resourceName) {
 			t.Errorf("monolith manifest does not contain %q", resourceName)
+		}
+		if monolith.Resources[resourceName] == nil {
+			t.Errorf("monolith runtime configuration does not contain %q", resourceName)
 		}
 	}
 }

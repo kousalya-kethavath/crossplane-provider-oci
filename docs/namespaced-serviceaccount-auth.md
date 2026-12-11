@@ -156,12 +156,11 @@ CLI and Framework assignments must not overlap. Validate the generated API/CRD
 shape and resource operations when changing an execution route. Service runtime
 manifests retain resources from every route.
 
-CLI-routed resources require a Terraform executable on PATH and a patched
-Terraform OCI plugin that accepts `oke_workload_identity_token_path`. Configure
-`--terraform-version`, `--terraform-provider-source` and
-`--terraform-provider-version` to match the installed tools. An unpatched public
-plugin does not implement this field. The normal minimal provider image does
-not contain these CLI executables.
+CLI-routed resources require a Terraform executable on PATH and Terraform
+Provider OCI 9.16.0 or later with support for `oke_workload_identity_token_path`.
+Configure `--terraform-version`, `--terraform-provider-source` and
+`--terraform-provider-version` to match the installed tools. Install the CLI
+and plugin in the runtime image for CLI-routed resources.
 
 Runtimes containing only in-process resources do not need these executables.
 
@@ -223,20 +222,11 @@ IDs and sanitized Audit evidence for the release validation record.
   region/version settings, CA and network reachability. Diagnose using sanitized
   request IDs and OCI Audit; the provider deliberately suppresses raw token errors.
 
-## Developing across both repositories
+## Testing a provider build
 
-This development branch uses a `go.mod` replacement to pin the Terraform fork at
-commit `70dcc079b9fd54b0472b63ee4dc8e4f4a97ac9fa`. It supplies per-provider tokens
-and renewable CLI token files, and rejects unknown token-file paths before
-authentication. The fork builds with OCI Go SDK `v65.124.1`.
-
-The rebased branch retains the upstream Terraform OCI 9.10.0 schema and runtime
-manifests. The older embedded fork lacks 17 of the resources in those manifests.
-The monolith and the Data Safe, Database Multicloud, Generative AI, Network
-Connectivity, and OCI Product Catalog service runtimes cannot initialize with
-this pin. Use the family/config and Object Storage packages for the two-tenant
-bucket test. For a CLI test, install a plugin built from the pinned fork as
-described in [Terraform CLI execution](#terraform-cli-execution).
+The embedded provider and the generated schemas use the official Terraform
+Provider OCI 9.16.0 release. Use the matching CLI plugin to validate
+CLI-routed resources.
 
 Run the authentication and admission tests against the downloaded dependency:
 
@@ -251,11 +241,3 @@ Choose packages matching the OKE node architecture, install the new CRDs, and
 retain the OKE runtime environment configuration when updating provider images.
 Inspect OCI Audit and run the live validation checklist above before treating
 the feature as production ready.
-
-Once an official Terraform OCI release contains the embedded token supplier and
-CLI token-file support, remove the fork replacement. Set the Go module and
-`TERRAFORM_PROVIDER_VERSION` in the Makefile to that release and use its OCI Go
-SDK version. Regenerate the provider schema, CRDs, controllers, and examples,
-then verify the embedded provider registers all generated resources and run the
-tests with `GOWORK=off`. Repeat the live OKE checks for both Terraform execution
-paths before publishing a provider release.
