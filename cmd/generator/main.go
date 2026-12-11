@@ -36,7 +36,7 @@ func main() {
 		}
 		return
 	}
-	templates.ControllerTemplate = controllerTemplateWithManagedMetricRecorder(templates.ControllerTemplate)
+	templates.ControllerTemplate = controllerTemplateWithCLIWorkspaceLifecycle(controllerTemplateWithManagedMetricRecorder(templates.ControllerTemplate))
 	pipeline.Run(config.GetProviderForGeneration(), config.GetProviderNamespacedForGeneration(), absRootDir)
 	if err := generateServiceControllerSetupPackages(absRootDir); err != nil {
 		panic(fmt.Sprintf("cannot generate service-scoped controller setup packages: %v", err))
@@ -390,4 +390,19 @@ func controllerTemplateWithManagedMetricRecorder(t string) string {
 
 	t = strings.ReplaceAll(t, constructor, "metricRecorder")
 	return strings.Replace(t, optsAnchor, managedRecorder, 1)
+}
+
+// controllerTemplateWithCLIWorkspaceLifecycle tracks which token the Upjet
+// workspace uses and cleans token files during finalization.
+func controllerTemplateWithCLIWorkspaceLifecycle(t string) string {
+	const originalConnector = "tjcontroller.NewConnector("
+	const originalFinalizer = "terraform.NewWorkspaceFinalizer(o.WorkspaceStore, xpresource.NewAPIFinalizer(mgr.GetClient(), managed.FinalizerName))"
+	if strings.Count(t, originalConnector) != 1 || strings.Count(t, originalFinalizer) != 1 {
+		panic("unexpected Upjet controller template: CLI connector or workspace finalizer missing or duplicated")
+	}
+	t = strings.Replace(t, `{{ .Imports }}`, `{{ if not (or .UseTerraformPluginSDKClient .UseTerraformPluginFrameworkClient) }}ociclients "github.com/oracle/provider-oci/internal/clients"
+	runtimeconnector "github.com/oracle/provider-oci/internal/controller/connector"
+	{{ end }}{{ .Imports }}`, 1)
+	t = strings.Replace(t, originalConnector, "ociclients.NewCLIConnector(", 1)
+	return strings.Replace(t, originalFinalizer, "runtimeconnector.NewCLIWorkspaceFinalizer(mgr.GetClient(), o.WorkspaceStore)", 1)
 }
