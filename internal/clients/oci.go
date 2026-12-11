@@ -166,16 +166,22 @@ func TerraformSetupBuilder(opts ...SetupOption) upjetterraform.SetupFn {
 		}
 		if !useSDKv2 && !useFramework {
 			ps.Version, ps.Requirement = options.cli.Version, options.cli.Requirement
+			uid := string(mg.GetUID())
+			var tokenPath string
 			if authentication.identity != "" {
 				supplier, ok := authentication.options.OKEWorkloadIdentityTokenProvider.(*serviceAccountTokenProvider)
 				if !ok {
 					return ps, fmt.Errorf("invalid ServiceAccount token supplier for Terraform CLI")
 				}
-				path, err := cliTokens.ensure(string(mg.GetUID()), authentication.identity, supplier)
+				path, err := cliTokens.ensure(uid, authentication.identity, supplier)
 				if err != nil {
 					return ps, err
 				}
 				cfg[credentialKeyOKETokenPath] = path
+				tokenPath = path
+			}
+			if selection, ok := ctx.Value(cliTokenSelectionKey{}).(*cliTokenSelection); ok {
+				selection.finish = func(applied bool) { cliTokens.finish(uid, tokenPath, applied) }
 			}
 			ps.Configuration = cfg
 			return ps, nil
@@ -533,11 +539,7 @@ func resolveNamespacedProviderConfig(ctx context.Context, kube client.Client, mg
 			pcSpec.Credentials.SecretRef.Namespace = mg.GetNamespace()
 		}
 	case *namespacedv1beta1.ClusterProviderConfig:
-		shared, err := toSharedPCSpec(pc.Spec)
-		if err != nil {
-			return resolvedProviderConfig{}, err
-		}
-		pcSpec = *shared
+		pcSpec = *pc.Spec.DeepCopy()
 	default:
 		return resolvedProviderConfig{}, errors.New(errUnsupportedProviderCfgKind)
 	}

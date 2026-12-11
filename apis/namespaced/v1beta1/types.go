@@ -58,20 +58,6 @@ type ServiceAccountReference struct {
 	Name string `json:"name"`
 }
 
-// ClusterProviderConfigSpec preserves the cluster-scoped authentication API.
-type ClusterProviderConfigSpec struct {
-	// Credentials required to authenticate to this provider.
-	Credentials ClusterProviderCredentials `json:"credentials"`
-}
-
-// ClusterProviderCredentials excludes namespace-local ServiceAccount selection.
-type ClusterProviderCredentials struct {
-	// Source of the provider credentials.
-	// +kubebuilder:validation:Enum=Secret;InjectedIdentity;Environment;Filesystem
-	Source                         xpv1.CredentialsSource `json:"source"`
-	xpv1.CommonCredentialSelectors `json:",inline"`
-}
-
 // A ProviderConfigStatus reflects the observed state of a ProviderConfig.
 type ProviderConfigStatus struct {
 	xpv1.ProviderConfigStatus `json:",inline"`
@@ -112,8 +98,9 @@ type ClusterProviderConfig struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec   ClusterProviderConfigSpec `json:"spec"`
-	Status ProviderConfigStatus      `json:"status,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self.credentials.source != 'ServiceAccount'",message="ServiceAccount credentials require a namespaced ProviderConfig"
+	Spec   ProviderConfigSpec   `json:"spec"`
+	Status ProviderConfigStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -134,7 +134,7 @@ func TestWriteServiceAPIScheme(t *testing.T) {
 }
 
 func TestControllerTemplatePreservesPerResourceConnectorsAndMetrics(t *testing.T) {
-	source := controllerTemplateWithCLIWorkspaceFinalizer(controllerTemplateWithManagedMetricRecorder(templates.ControllerTemplate))
+	source := controllerTemplateWithCLIWorkspaceLifecycle(controllerTemplateWithManagedMetricRecorder(templates.ControllerTemplate))
 	for _, async := range []bool{false, true} {
 		for _, route := range []string{"sdk", "framework", "cli"} {
 			t.Run(fmt.Sprintf("%s/async=%t", route, async), func(t *testing.T) {
@@ -154,7 +154,7 @@ func TestControllerTemplatePreservesPerResourceConnectorsAndMetrics(t *testing.T
 				if !strings.Contains(got, "ctrl \"sigs.k8s.io/controller-runtime\"\n\n") {
 					t.Fatal("missing separator between external and provider imports")
 				}
-				wantConnector := "tjcontroller.NewConnector("
+				wantConnector := "ociclients.NewCLIConnector("
 				if route == "sdk" {
 					wantConnector = "tjcontroller.NewTerraformPluginSDK"
 					if async {
@@ -188,7 +188,7 @@ func TestControllerTemplatePreservesPerResourceConnectorsAndMetrics(t *testing.T
 					if async && !strings.Contains(got, "WithStatusUpdates(false)") {
 						t.Fatal("in-process callbacks changed")
 					}
-					if strings.Contains(got, "runtimeconnector") || strings.Contains(got, "o.WorkspaceStore") {
+					if strings.Contains(got, "runtimeconnector") || strings.Contains(got, "ociclients") || strings.Contains(got, "o.WorkspaceStore") {
 						t.Fatal("in-process connector depends on CLI workspace presence")
 					}
 				}

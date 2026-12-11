@@ -16,13 +16,20 @@ import (
 	"time"
 
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
+	"github.com/crossplane/crossplane-runtime/v2/pkg/logging"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource/fake"
+	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
+	ujresource "github.com/crossplane/upjet/v2/pkg/resource"
+	ujterraform "github.com/crossplane/upjet/v2/pkg/terraform"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubetesting "k8s.io/client-go/testing"
 
+	objectstorage "github.com/oracle/provider-oci/apis/namespaced/objectstorage/v1alpha1"
 	namespacedv1beta1 "github.com/oracle/provider-oci/apis/namespaced/v1beta1"
 )
 
@@ -204,5 +211,135 @@ func TestServiceAccountCLISetupKeepsJWTOutOfConfiguration(t *testing.T) {
 			t.Fatal("shutdown left token file")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+type recordingCLIWorkspaceStore struct {
+	*ujterraform.WorkspaceStore
+	workspace *ujterraform.Workspace
+}
+
+func (s *recordingCLIWorkspaceStore) Workspace(ctx context.Context, secrets ujresource.SecretClient, tr ujresource.Terraformed, setup ujterraform.Setup, cfg *ujconfig.Resource) (*ujterraform.Workspace, error) {
+	workspace, err := s.WorkspaceStore.Workspace(ctx, secrets, tr, setup, cfg)
+	s.workspace = workspace
+	return workspace, err
+}
+
+func TestCLIWorkspaceSwitchesServiceAccountsAfterAsyncOperation(t *testing.T) {
+	baseDir := t.TempDir()
+	t.Setenv("TMPDIR", baseDir)
+	s, tokens, kube := serviceAccountFixture(t)
+	if err := namespacedv1beta1.SchemeBuilder.AddToScheme(kube.Scheme()); err != nil {
+		t.Fatal(err)
+	}
+	pc := &namespacedv1beta1.ProviderConfig{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "tenant-oci", UID: "pc-a"},
+		Spec:       *serviceAccountConfig("tenant-a").spec,
+	}
+	if err := kube.Create(t.Context(), pc); err != nil {
+		t.Fatal(err)
+	}
+	second := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: pc.Namespace, Name: "oci-replacement", UID: "sa-replacement"}}
+	if err := kube.Create(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	exp := time.Now().Add(time.Hour)
+	jwts := map[string]string{
+		"oci-access": tokenForAccount(t, types.NamespacedName{Namespace: pc.Namespace, Name: "oci-access"}, "sa-tenant-a", exp),
+		second.Name:  tokenForAccount(t, types.NamespacedName{Namespace: second.Namespace, Name: second.Name}, second.UID, exp),
+	}
+	tokens.PrependReactor("create", "serviceaccounts", func(action kubetesting.Action) (bool, runtime.Object, error) {
+		name := action.(kubetesting.CreateActionImpl).Name
+		return true, &authenticationv1.TokenRequest{Status: authenticationv1.TokenRequestStatus{
+			Token: jwts[name], ExpirationTimestamp: metav1.NewTime(exp),
+		}}, nil
+	})
+
+	mg := &objectstorage.Bucket{ObjectMeta: metav1.ObjectMeta{Namespace: pc.Namespace, Name: "bucket", UID: "test-bucket"}}
+	mg.SetGroupVersionKind(objectstorage.Bucket_GroupVersionKind)
+	mg.SetProviderConfigReference(&xpv1.ProviderConfigReference{Name: pc.Name, Kind: namespacedv1beta1.ProviderConfigKind})
+	store := &recordingCLIWorkspaceStore{WorkspaceStore: ujterraform.NewWorkspaceStore(logging.NewNopLogger(), ujterraform.WithDisableInit(true))}
+	setup := TerraformSetupBuilder(WithServiceAccountCredentials(t.Context(), s.reader, s.tokens), WithTerraformCLIConfiguration("1.4.6", "oracle/oci", "9.16.0"))
+	cfg := &ujconfig.Resource{
+		Name:              mg.GetTerraformResourceType(),
+		ExternalName:      ujconfig.IdentifierFromProvider,
+		TerraformResource: &schema.Resource{Schema: map[string]*schema.Schema{"id": {Type: schema.TypeString, Computed: true}}},
+	}
+	connector := NewCLIConnector(kube, store, setup, cfg)
+	dir := filepath.Join(baseDir, string(mg.UID))
+	connect := func() string {
+		t.Helper()
+		if _, err := connector.Connect(t.Context(), mg); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "main.tf.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Provider map[string]map[string]any
+		}
+		if err := json.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		path, _ := config.Provider["oci"][credentialKeyOKETokenPath].(string)
+		return path
+	}
+	assertOnlyToken := func(path, name string) {
+		t.Helper()
+		files, err := filepath.Glob(filepath.Join(dir, ".oci-serviceaccount-*.jwt"))
+		if err != nil || len(files) != 1 || files[0] != path {
+			t.Fatalf("expected only the workspace's active token file, got %v (%v)", files, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != jwts[name] {
+			t.Fatalf("workspace is missing the expected ServiceAccount token (%v)", err)
+		}
+	}
+
+	firstPath := connect()
+	assertOnlyToken(firstPath, "oci-access")
+	operation := store.workspace.LastOperation
+	if !operation.MarkStart("apply") {
+		t.Fatal("could not start async apply")
+	}
+	pc.Spec.Credentials.ServiceAccountRef.Name = second.Name
+	if err := kube.Update(t.Context(), pc); err != nil {
+		t.Fatal(err)
+	}
+	if path := connect(); path != firstPath {
+		t.Fatal("workspace changed credentials during an async apply")
+	}
+	assertOnlyToken(firstPath, "oci-access")
+
+	operation.MarkEnd()
+	secondPath := connect()
+	if secondPath == firstPath {
+		t.Fatal("workspace kept the previous ServiceAccount")
+	}
+	assertOnlyToken(secondPath, second.Name)
+
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: pc.Namespace, Name: "oci-credentials"},
+		Data:       map[string][]byte{"credentials": []byte(`{"auth":"APIKey","region":"us-ashburn-1"}`)},
+	}
+	if err := kube.Create(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
+	pc.Spec = namespacedv1beta1.ProviderConfigSpec{Credentials: namespacedv1beta1.ProviderCredentials{
+		Source: xpv1.CredentialsSourceSecret,
+		CommonCredentialSelectors: xpv1.CommonCredentialSelectors{SecretRef: &xpv1.SecretKeySelector{
+			SecretReference: xpv1.SecretReference{Namespace: pc.Namespace, Name: secret.Name},
+			Key:             "credentials",
+		}},
+	}}
+	if err := kube.Update(t.Context(), pc); err != nil {
+		t.Fatal(err)
+	}
+	if path := connect(); path != "" {
+		t.Fatal("Secret authentication kept a ServiceAccount token path")
+	}
+	if _, err := os.Stat(secondPath); !os.IsNotExist(err) {
+		t.Fatalf("Secret authentication left the previous token file (%v)", err)
 	}
 }

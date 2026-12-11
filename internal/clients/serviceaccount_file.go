@@ -22,12 +22,15 @@ type cliServiceAccountTokens struct {
 	interval time.Duration
 	mu       sync.Mutex
 	entries  map[string]*cliServiceAccountToken
+	active   map[string]*cliServiceAccountToken
 }
 
 type cliServiceAccountToken struct {
 	owner    *cliServiceAccountTokens
+	uid      string
 	path     string
 	supplier *serviceAccountTokenProvider
+	stop     chan struct{}
 	mu       sync.Mutex
 	last     string
 }
@@ -71,7 +74,7 @@ func (m *cliServiceAccountTokens) ensure(uid, identity string, supplier *service
 		}
 		e, exists = m.entries[path]
 		if !exists {
-			e = &cliServiceAccountToken{owner: m, path: path, supplier: supplier}
+			e = &cliServiceAccountToken{owner: m, uid: uid, path: path, supplier: supplier, stop: make(chan struct{})}
 			m.entries[path] = e
 		}
 		m.mu.Unlock()
@@ -80,14 +83,57 @@ func (m *cliServiceAccountTokens) ensure(uid, identity string, supplier *service
 		}
 	}
 	if err := e.refresh(); err != nil {
+		m.finish(uid, path, false)
 		return "", err
 	}
 	return path, nil
 }
 
+// finish records an applied workspace configuration. A candidate token is
+// discarded when Upjet keeps the previous configuration for an async operation.
+func (m *cliServiceAccountTokens) finish(uid, path string, applied bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	active, candidate := m.active[uid], m.entries[path]
+	if active == candidate {
+		return
+	}
+	if !applied {
+		m.retireLocked(candidate)
+		return
+	}
+	m.retireLocked(active)
+	if candidate != nil {
+		if m.active == nil {
+			m.active = make(map[string]*cliServiceAccountToken)
+		}
+		m.active[uid] = candidate
+	}
+}
+
+func (m *cliServiceAccountTokens) retireLocked(e *cliServiceAccountToken) {
+	if e == nil || m.entries[e.path] != e {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	close(e.stop)
+	_ = os.Remove(e.path)
+	e.last = ""
+	delete(m.entries, e.path)
+	if m.active[e.uid] == e {
+		delete(m.active, e.uid)
+	}
+}
+
 func (e *cliServiceAccountToken) refresh() (err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	select {
+	case <-e.stop:
+		return fmt.Errorf("ServiceAccount token file has been retired")
+	default:
+	}
 	defer func() {
 		if err != nil {
 			_ = os.Remove(e.path)
@@ -96,8 +142,6 @@ func (e *cliServiceAccountToken) refresh() (err error) {
 	}()
 	token, err := e.supplier.ServiceAccountToken()
 	if err != nil {
-		_ = os.Remove(e.path)
-		e.last = ""
 		return err
 	}
 	if token == e.last {
@@ -113,8 +157,6 @@ func (e *cliServiceAccountToken) refresh() (err error) {
 	_, writeErr := f.WriteString(token)
 	closeErr := f.Close()
 	if writeErr != nil || closeErr != nil {
-		_ = os.Remove(e.path)
-		e.last = ""
 		return fmt.Errorf("cannot write the ServiceAccount token file")
 	}
 	if err := os.Rename(f.Name(), e.path); err != nil {
@@ -132,17 +174,15 @@ func (e *cliServiceAccountToken) run() {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	defer func() {
-		e.mu.Lock()
-		_ = os.Remove(e.path)
-		e.last = ""
-		e.mu.Unlock()
 		e.owner.mu.Lock()
-		delete(e.owner.entries, e.path)
-		e.owner.mu.Unlock()
+		defer e.owner.mu.Unlock()
+		e.owner.retireLocked(e)
 	}()
 	for {
 		select {
 		case <-e.owner.lifetime.Done():
+			return
+		case <-e.stop:
 			return
 		case <-ticker.C:
 			// Do not recreate a workspace after its finalizer has removed it.

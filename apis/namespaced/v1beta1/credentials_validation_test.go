@@ -19,6 +19,9 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// Existing Go clients can assign a ProviderConfigSpec to either configuration.
+var _ = ClusterProviderConfig{Spec: ProviderConfigSpec{}}
+
 func TestProviderConfigCredentialAdmissionRules(t *testing.T) {
 	for _, kind := range []string{"providerconfigs", "clusterproviderconfigs"} {
 		t.Run(kind, func(t *testing.T) {
@@ -60,13 +63,8 @@ func TestProviderConfigCredentialAdmissionRules(t *testing.T) {
 				{"whitespace region", " ", "ServiceAccount", "oci-access", false, false},
 				{"URL instead of region", "https://example.com", "ServiceAccount", "oci-access", false, false},
 				{"conflicting secret", "us-ashburn-1", "ServiceAccount", "oci-access", true, false},
-			}
-			if kind == "providerconfigs" {
-				tests = append(tests, struct {
-					name, region, source, sa string
-					secret                   bool
-					valid                    bool
-				}{"reference with old source", "", "Secret", "oci-access", true, false})
+				{"reference with existing source", "", "Secret", "oci-access", true, false},
+				{"region with existing source", "us-ashburn-1", "Secret", "", true, false},
 			}
 			for _, tc := range tests {
 				t.Run(tc.name, func(t *testing.T) {
