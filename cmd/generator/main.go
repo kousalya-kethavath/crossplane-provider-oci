@@ -36,7 +36,7 @@ func main() {
 		}
 		return
 	}
-	templates.ControllerTemplate = controllerTemplateWithManagedMetricRecorder(templates.ControllerTemplate)
+	templates.ControllerTemplate = controllerTemplateWithCLIWorkspaceFinalizer(controllerTemplateWithManagedMetricRecorder(templates.ControllerTemplate))
 	pipeline.Run(config.GetProviderForGeneration(), config.GetProviderNamespacedForGeneration(), absRootDir)
 	if err := generateServiceControllerSetupPackages(absRootDir); err != nil {
 		panic(fmt.Sprintf("cannot generate service-scoped controller setup packages: %v", err))
@@ -390,4 +390,17 @@ func controllerTemplateWithManagedMetricRecorder(t string) string {
 
 	t = strings.ReplaceAll(t, constructor, "metricRecorder")
 	return strings.Replace(t, optsAnchor, managedRecorder, 1)
+}
+
+// controllerTemplateWithCLIWorkspaceFinalizer cleans token files even if setup
+// failed before Upjet registered the CLI workspace. Connector selection remains
+// entirely in Upjet's original per-resource template branches.
+func controllerTemplateWithCLIWorkspaceFinalizer(t string) string {
+	const original = "terraform.NewWorkspaceFinalizer(o.WorkspaceStore, xpresource.NewAPIFinalizer(mgr.GetClient(), managed.FinalizerName))"
+	if strings.Count(t, original) != 1 {
+		panic("unexpected Upjet controller template: CLI workspace finalizer missing or duplicated")
+	}
+	t = strings.Replace(t, `{{ .Imports }}`, `{{ if not (or .UseTerraformPluginSDKClient .UseTerraformPluginFrameworkClient) }}runtimeconnector "github.com/oracle/provider-oci/internal/controller/connector"
+	{{ end }}{{ .Imports }}`, 1)
+	return strings.Replace(t, original, "runtimeconnector.NewCLIWorkspaceFinalizer(mgr.GetClient(), o.WorkspaceStore)", 1)
 }

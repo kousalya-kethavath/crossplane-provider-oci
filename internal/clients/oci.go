@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 	xpv1 "github.com/crossplane/crossplane-runtime/v2/apis/common/v1"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/meta"
 	"github.com/crossplane/crossplane-runtime/v2/pkg/resource"
+	ujconfig "github.com/crossplane/upjet/v2/pkg/config"
 	upjetterraform "github.com/crossplane/upjet/v2/pkg/terraform"
 	"github.com/pkg/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -47,6 +49,7 @@ const (
 	credentialKeyPrivateKeyPath                  = "private_key_path"
 	credentialKeyFingerprint                     = "fingerprint"
 	credentialKeyRegion                          = "region"
+	credentialKeyOKETokenPath                    = "oke_workload_identity_token_path"
 	credentialKeyAuth                            = "auth"
 	credentialKeyConfigFileProfile               = "config_file_profile"
 	credentialKeyWorkloadIdentityTokenPath       = "workload_identity_token_path"
@@ -62,19 +65,36 @@ const (
 )
 
 type setupOptions struct {
-	enableFrameworkProvider bool
-	isSDKv2Resource         func(string) bool
-	providerMetaCacheSize   int
+	isFrameworkResource   func(string) bool
+	resources             map[string]*ujconfig.Resource
+	isSDKv2Resource       func(string) bool
+	providerMetaCacheSize int
+	serviceAccounts       serviceAccountCredentials
+	cli                   *upjetterraform.Setup
+}
+
+// WithTerraformCLIConfiguration supplies requirements for CLI-routed resources.
+// It does not change any resource's execution path.
+func WithTerraformCLIConfiguration(version, source, providerVersion string) SetupOption {
+	return func(o *setupOptions) {
+		o.cli = &upjetterraform.Setup{Version: version, Requirement: upjetterraform.ProviderRequirement{Source: source, Version: providerVersion}}
+	}
 }
 
 // SetupOption customizes Terraform setup behavior.
 type SetupOption func(*setupOptions)
 
-// WithFrameworkProvider controls whether setup returns a Plugin Framework
-// provider instance for framework-routed resources.
-func WithFrameworkProvider(enabled bool) SetupOption {
+// WithResourceConfiguration selects authentication transport from the same
+// resource configuration that selects the generated Upjet connectors.
+func WithResourceConfiguration(resources map[string]*ujconfig.Resource) SetupOption {
 	return func(o *setupOptions) {
-		o.enableFrameworkProvider = enabled
+		o.resources = resources
+		o.isSDKv2Resource = func(name string) bool {
+			return resources[name] != nil && resources[name].ShouldUseTerraformPluginSDKClient()
+		}
+		o.isFrameworkResource = func(name string) bool {
+			return resources[name] != nil && resources[name].ShouldUseTerraformPluginFrameworkClient()
+		}
 	}
 }
 
@@ -106,9 +126,8 @@ type terraformResourceTyper interface {
 	GetTerraformResourceType() string
 }
 
-// TerraformSetupBuilder builds a terraform.SetupFn for in-process no-fork
-// connectors. Build-time Terraform values are intentionally not required at
-// runtime when all resources are routed through SDKv2 or Framework connectors.
+// TerraformSetupBuilder builds a terraform.SetupFn for per-resource SDKv2,
+// Framework and CLI connectors. CLI requirements are only used for CLI resources.
 // Construct it at startup: it suppresses the process-wide standard Go logger
 // before embedded provider operations can log sensitive payloads.
 func TerraformSetupBuilder(opts ...SetupOption) upjetterraform.SetupFn {
@@ -116,32 +135,58 @@ func TerraformSetupBuilder(opts ...SetupOption) upjetterraform.SetupFn {
 
 	options := newSetupOptions(opts...)
 	providerMetaCache := newProviderMetaCache(options.providerMetaCacheSize)
+	cliTokens := &cliServiceAccountTokens{lifetime: options.serviceAccounts.lifetime, baseDir: os.TempDir()}
 
 	return func(ctx context.Context, kube client.Client, mg resource.Managed) (upjetterraform.Setup, error) {
 		ps := upjetterraform.Setup{}
+
+		if options.resources != nil {
+			tr, ok := mg.(terraformResourceTyper)
+			if !ok || options.resources[tr.GetTerraformResourceType()] == nil {
+				return ps, fmt.Errorf("managed resource has no configured Terraform execution route")
+			}
+		}
+		useSDKv2 := options.shouldConfigureSDKv2Provider(mg)
+		useFramework := options.shouldConfigureFrameworkProvider(mg)
+		if useSDKv2 && useFramework {
+			return ps, fmt.Errorf("managed resource has conflicting Terraform execution routes")
+		}
+		if !useSDKv2 && !useFramework && options.cli == nil {
+			return ps, fmt.Errorf("Terraform CLI requirements are missing for a CLI-routed resource")
+		}
 
 		pc, err := resolveProviderConfig(ctx, kube, mg)
 		if err != nil {
 			return ps, errors.Wrap(err, "cannot resolve provider config")
 		}
 
-		data, err := resource.CommonCredentialExtractor(ctx, pc.spec.Credentials.Source, kube, pc.spec.Credentials.CommonCredentialSelectors)
+		cfg, authentication, err := options.configuration(ctx, kube, pc)
 		if err != nil {
-			return ps, errors.Wrap(err, errExtractCredentials)
+			return ps, err
 		}
-		ociCreds := map[string]string{}
-		if err := json.Unmarshal(data, &ociCreds); err != nil {
-			return ps, errors.Wrap(err, errUnmarshalCredentials)
+		if !useSDKv2 && !useFramework {
+			ps.Version, ps.Requirement = options.cli.Version, options.cli.Requirement
+			if authentication.identity != "" {
+				supplier, ok := authentication.options.OKEWorkloadIdentityTokenProvider.(*serviceAccountTokenProvider)
+				if !ok {
+					return ps, fmt.Errorf("invalid ServiceAccount token supplier for Terraform CLI")
+				}
+				path, err := cliTokens.ensure(string(mg.GetUID()), authentication.identity, supplier)
+				if err != nil {
+					return ps, err
+				}
+				cfg[credentialKeyOKETokenPath] = path
+			}
+			ps.Configuration = cfg
+			return ps, nil
 		}
-
-		cfg := providerConfigurationFromCredentials(ociCreds)
 		ps.Configuration = cfg
 
-		if options.enableFrameworkProvider {
-			setFrameworkProvider(&ps)
+		if useFramework {
+			setFrameworkProvider(&ps, authentication)
 		}
 
-		if !options.shouldConfigureSDKv2Provider(mg) {
+		if !useSDKv2 {
 			return ps, nil
 		}
 
@@ -149,7 +194,7 @@ func TerraformSetupBuilder(opts ...SetupOption) upjetterraform.SetupFn {
 			return ps, fmt.Errorf("ProviderConfig has empty UID")
 		}
 
-		providerMeta, err := providerMetaCache.getOrConfigureProviderMeta(ctx, pc.uid, cfg)
+		providerMeta, err := providerMetaCache.getOrConfigureProviderMeta(ctx, pc.uid, cfg, authentication)
 		if err != nil {
 			return ps, fmt.Errorf("cannot get or init OCI provider: %w", err)
 		}
@@ -201,6 +246,11 @@ func (o setupOptions) shouldConfigureSDKv2Provider(mg resource.Managed) bool {
 		return false
 	}
 	return o.isSDKv2Resource(tr.GetTerraformResourceType())
+}
+
+func (o setupOptions) shouldConfigureFrameworkProvider(mg resource.Managed) bool {
+	tr, ok := mg.(terraformResourceTyper)
+	return ok && o.isFrameworkResource != nil && o.isFrameworkResource(tr.GetTerraformResourceType())
 }
 
 func providerConfigurationHash(cfg map[string]any) (string, error) {
@@ -357,8 +407,9 @@ func (c *providerMetaCache) evictOverflow() {
 }
 
 type resolvedProviderConfig struct {
-	spec *namespacedv1beta1.ProviderConfigSpec
-	uid  string
+	spec      *namespacedv1beta1.ProviderConfigSpec
+	uid       string
+	namespace string
 }
 
 func resolveProviderConfig(ctx context.Context, kube client.Client, mg resource.Managed) (resolvedProviderConfig, error) {
@@ -477,12 +528,16 @@ func resolveNamespacedProviderConfig(ctx context.Context, kube client.Client, mg
 	var pcSpec namespacedv1beta1.ProviderConfigSpec
 	switch pc := pcObj.(type) {
 	case *namespacedv1beta1.ProviderConfig:
-		pcSpec = pc.Spec
+		pcSpec = *pc.Spec.DeepCopy()
 		if pcSpec.Credentials.SecretRef != nil {
 			pcSpec.Credentials.SecretRef.Namespace = mg.GetNamespace()
 		}
 	case *namespacedv1beta1.ClusterProviderConfig:
-		pcSpec = pc.Spec
+		shared, err := toSharedPCSpec(pc.Spec)
+		if err != nil {
+			return resolvedProviderConfig{}, err
+		}
+		pcSpec = *shared
 	default:
 		return resolvedProviderConfig{}, errors.New(errUnsupportedProviderCfgKind)
 	}
@@ -492,7 +547,7 @@ func resolveNamespacedProviderConfig(ctx context.Context, kube client.Client, mg
 		return resolvedProviderConfig{}, errors.Wrap(err, errTrackUsage)
 	}
 
-	return resolvedProviderConfig{spec: &pcSpec, uid: string(pcObj.GetUID())}, nil
+	return resolvedProviderConfig{spec: &pcSpec, uid: string(pcObj.GetUID()), namespace: pcObj.GetNamespace()}, nil
 }
 
 func toSharedPCSpec(spec any) (*namespacedv1beta1.ProviderConfigSpec, error) {
