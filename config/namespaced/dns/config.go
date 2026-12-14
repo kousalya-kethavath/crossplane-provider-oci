@@ -22,10 +22,28 @@ import (
 
 // Configure configures individual resources by adding custom ResourceConfigurators.
 func Configure(p *config.Provider) {
-	p.AddResourceConfigurator("oci_dns_resolver_endpoint", func(r *config.Resource) {
+	p.AddResourceConfigurator("oci_dns_resolver", configureResolver)
+	p.AddResourceConfigurator("oci_dns_resolver_endpoint", configureResolverEndpoint)
+	p.AddResourceConfigurator("oci_dns_rrset", configureRRSet)
+}
 
-		r.References["nsg_ids"] = config.Reference{
-			TerraformName: "oci_core_network_security_group",
-		}
-	})
+func configureResolver(r *config.Resource) {
+	r.References["resolver_id"] = config.Reference{
+		TerraformName: "oci_dns_resolver",
+	}
+}
+
+func configureResolverEndpoint(r *config.Resource) {
+	r.References["nsg_ids"] = config.Reference{
+		TerraformName: "oci_core_network_security_group",
+	}
+	r.References["resolver_id"] = config.Reference{
+		TerraformName: "oci_dns_resolver",
+	}
+}
+
+func configureRRSet(r *config.Resource) {
+	r.References["view_id"] = config.Reference{
+		TerraformName: "oci_dns_view",
+	}
 }

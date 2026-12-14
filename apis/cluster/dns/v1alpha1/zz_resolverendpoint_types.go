@@ -56,7 +56,6 @@ type ResolverEndpointInitParameters struct {
 
 	// The OCID of the target resolver.
 	// +crossplane:generate:reference:type=github.com/oracle/provider-oci/apis/cluster/dns/v1alpha1.Resolver
-	// +crossplane:generate:reference:extractor=github.com/crossplane/upjet/v2/pkg/resource.ExtractResourceID()
 	ResolverID *string `json:"resolverId,omitempty" tf:"resolver_id,omitempty"`
 
 	// Reference to a Resolver in dns to populate resolverId.
@@ -209,7 +208,6 @@ type ResolverEndpointParameters struct {
 
 	// The OCID of the target resolver.
 	// +crossplane:generate:reference:type=github.com/oracle/provider-oci/apis/cluster/dns/v1alpha1.Resolver
-	// +crossplane:generate:reference:extractor=github.com/crossplane/upjet/v2/pkg/resource.ExtractResourceID()
 	// +kubebuilder:validation:Optional
 	ResolverID *string `json:"resolverId,omitempty" tf:"resolver_id,omitempty"`
 
